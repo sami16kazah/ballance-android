@@ -1,0 +1,10 @@
+# builds, test copies of the game, screenshots: never committed (they hold game data)
+/out/
+# pinned third-party tarballs (tools/fetch_deps.sh downloads and checks them)
+/deps/
+# Gradle
+/android/.gradle/
+/android/app/build/
+/android/build/
+/android/local.properties
+*.apk

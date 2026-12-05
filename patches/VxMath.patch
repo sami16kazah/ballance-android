@@ -1,0 +1,42 @@
+diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
+index 0854ee9..f6bfded 100644
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -244,7 +244,9 @@ function(vx_configure_target TARGET_NAME)
+         target_link_libraries(${TARGET_NAME} PUBLIC simde)
+     endif ()
+ 
+-    if (NOT WIN32)
++    if (ANDROID)
++        target_link_libraries(${TARGET_NAME} PRIVATE ${CMAKE_DL_LIBS})  # pthreads are part of Bionic libc
++    elseif (NOT WIN32)
+         target_link_libraries(${TARGET_NAME} PRIVATE ${CMAKE_DL_LIBS} pthread)
+     endif ()
+     target_link_libraries(${TARGET_NAME} PUBLIC SDL3::SDL3)
+diff --git a/src/fonts/VxFontSearch.cpp b/src/fonts/VxFontSearch.cpp
+index 79f87b0..fc48996 100644
+--- a/src/fonts/VxFontSearch.cpp
++++ b/src/fonts/VxFontSearch.cpp
+@@ -536,6 +536,11 @@ void VxGetFontDirectories(XClassArray<XString> &directories)
+ {
+     directories.Clear();
+     const char *base = SDL_GetBasePath();
++#ifdef __ANDROID__
++    // Android: the app names the game's Bin folder (SDL's base path there is just "./").
++    if (const char *gameBase = getenv("BALLANCE_BASE"))
++        base = gameBase;
++#endif
+     if (base && *base)
+     {
+         XString bundled(base);
+@@ -549,7 +554,9 @@ void VxGetFontDirectories(XClassArray<XString> &directories)
+             AddDirectory(directories, parent);
+         }
+     }
+-#if defined(__APPLE__)
++#if defined(__ANDROID__)
++    AddDirectory(directories, XString("/system/fonts"));
++#elif defined(__APPLE__)
+     AddDirectory(directories, ExpandHomePath("~/Library/Fonts"));
+     AddDirectory(directories, XString("/Library/Fonts"));
+     AddDirectory(directories, XString("/System/Library/Fonts"));

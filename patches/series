@@ -1,0 +1,10 @@
+# <patch name>  <engine sub-repository it applies to>
+Player          Source/Player
+RenderEngine    Source/NeMo2/Source/RenderEngine
+VxMath          Source/NeMo2/Source/VxMath
+CK2             Source/NeMo2/Source/CK2
+BuildingBlocks  Source/NeMo2/Source/BuildingBlocks
+SdlInputManager Source/NeMo2/Source/Managers/SdlInputManager
+SdlSoundManager Source/NeMo2/Source/Managers/SdlSoundManager
+NeMo2           Source/NeMo2
+Ballanced       .

@@ -1,0 +1,84 @@
+diff --git a/src/CKRasterizer/CKSdlGpuRasterizer/Native/CKSdlGpuPipeline.cpp b/src/CKRasterizer/CKSdlGpuRasterizer/Native/CKSdlGpuPipeline.cpp
+index 06b548e7..3e01a48a 100644
+--- a/src/CKRasterizer/CKSdlGpuRasterizer/Native/CKSdlGpuPipeline.cpp
++++ b/src/CKRasterizer/CKSdlGpuRasterizer/Native/CKSdlGpuPipeline.cpp
+@@ -217,7 +217,13 @@ static void DescribePipeline(const CKSdlGpuProgram &program, const CKSdlGpuDraw
+     }
+     const unsigned fill = (state.Lo >> 12) & 3, cull = (state.Lo >> 10) & 3;
+     if (fill == 2) info.primitive_type = SDL_GPU_PRIMITIVETYPE_POINTLIST;
++#ifdef __ANDROID__
++    // Mobile Vulkan drivers (Mali) often lack fillModeNonSolid: wireframe draws stay filled.
++    (void)fill;
++    info.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
++#else
+     info.rasterizer_state.fill_mode = fill == 1 ? SDL_GPU_FILLMODE_LINE : SDL_GPU_FILLMODE_FILL;
++#endif
+     info.rasterizer_state.cull_mode = cull == 1 ? SDL_GPU_CULLMODE_FRONT : (cull == 2 ? SDL_GPU_CULLMODE_BACK : SDL_GPU_CULLMODE_NONE);
+     info.rasterizer_state.front_face = state.Hi & CKRST_STATE_FRONT_CCW ? SDL_GPU_FRONTFACE_COUNTER_CLOCKWISE : SDL_GPU_FRONTFACE_CLOCKWISE;
+     info.rasterizer_state.enable_depth_clip = draw.State.DepthClipEnabled != FALSE;
+diff --git a/src/CKRasterizer/CKSdlGpuRasterizer/Rasterizer/CKSdlGpuRasterizerContext.cpp b/src/CKRasterizer/CKSdlGpuRasterizer/Rasterizer/CKSdlGpuRasterizerContext.cpp
+index c6593efe..a51a1b77 100644
+--- a/src/CKRasterizer/CKSdlGpuRasterizer/Rasterizer/CKSdlGpuRasterizerContext.cpp
++++ b/src/CKRasterizer/CKSdlGpuRasterizer/Rasterizer/CKSdlGpuRasterizerContext.cpp
+@@ -270,6 +270,8 @@ CKBOOL CKSdlGpuRasterizerContext::IsIdle() const
+ 
+ CKBOOL CKSdlGpuRasterizerContext::SetRenderState(VXRENDERSTATETYPE State, CKDWORD Value)
+ {
++    if (State == VXRENDERSTATE_CLIPPLANEENABLE && !ClipDistanceSupported)
++        Value = 0;
+     return CKFFSetRenderState(m_FFP, m_Stats, State, Value);
+ }
+ 
+diff --git a/src/CKRasterizer/CKSdlGpuRasterizer/Rasterizer/CKSdlGpuRasterizerContext.h b/src/CKRasterizer/CKSdlGpuRasterizer/Rasterizer/CKSdlGpuRasterizerContext.h
+index b49e49c7..a4f5a5d5 100644
+--- a/src/CKRasterizer/CKSdlGpuRasterizer/Rasterizer/CKSdlGpuRasterizerContext.h
++++ b/src/CKRasterizer/CKSdlGpuRasterizer/Rasterizer/CKSdlGpuRasterizerContext.h
+@@ -682,6 +682,8 @@ private:
+     SDL_ThreadID Thread = 0;
+     SDL_GPUShaderFormat ShaderFormat = 0;
+     bool ShaderDepthClamp = false;
++    // False when the device was created without shaderClipDistance (user clip planes stay off).
++    bool ClipDistanceSupported = true;
+     CKRasterizerDeviceCaps Caps;
+     CKSdlGpuSubmissionStats Stats;
+     CKSdlGpuSubmissionStats FrameStats;
+diff --git a/src/CKRasterizer/CKSdlGpuRasterizer/Rasterizer/CKSdlGpuRasterizerNative.cpp b/src/CKRasterizer/CKSdlGpuRasterizer/Rasterizer/CKSdlGpuRasterizerNative.cpp
+index 0646ea86..06487fb5 100644
+--- a/src/CKRasterizer/CKSdlGpuRasterizer/Rasterizer/CKSdlGpuRasterizerNative.cpp
++++ b/src/CKRasterizer/CKSdlGpuRasterizer/Rasterizer/CKSdlGpuRasterizerNative.cpp
+@@ -135,7 +135,34 @@ CKERROR CKSdlGpuRasterizerContext::Init(const CKRasterizerInitParameters *desc)
+     if (external) driver = SDL_GetGPUDeviceDriver(external);
+     CKSdlGpuShaderPrefetch prefetch(DriverPackFormats(driver, allowedFormats));
+     OwnsDevice = external == nullptr;
+-    Device = external ? external : SDL_CreateGPUDevice(allowedFormats, debug, driver);
++    ClipDistanceSupported = true;
++    Device = external;
++    if (!Device) {
++        SDL_PropertiesID props = SDL_CreateProperties();
++        SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_DEBUGMODE_BOOLEAN, debug);
++        // The shader formats as SDL_CreateGPUDevice would set them.
++        static const struct { SDL_GPUShaderFormat format; const char *property; } kFormats[] = {
++            {SDL_GPU_SHADERFORMAT_PRIVATE, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_PRIVATE_BOOLEAN},
++            {SDL_GPU_SHADERFORMAT_SPIRV, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_SPIRV_BOOLEAN},
++            {SDL_GPU_SHADERFORMAT_DXBC, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_DXBC_BOOLEAN},
++            {SDL_GPU_SHADERFORMAT_DXIL, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_DXIL_BOOLEAN},
++            {SDL_GPU_SHADERFORMAT_MSL, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_MSL_BOOLEAN},
++            {SDL_GPU_SHADERFORMAT_METALLIB, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_METALLIB_BOOLEAN},
++        };
++        for (const auto &f : kFormats)
++            if (allowedFormats & f.format) SDL_SetBooleanProperty(props, f.property, true);
++        if (driver) SDL_SetStringProperty(props, SDL_PROP_GPU_DEVICE_CREATE_NAME_STRING, driver);
++        Device = SDL_CreateGPUDeviceWithProperties(props);
++        if (!Device) {
++            // Mobile GPUs (e.g. Mali on Vulkan 1.1) lack shaderClipDistance. Virtools user clip planes are
++            // then turned off (SetRenderState) instead of failing the whole device.
++            SDL_Log("SDL_gpu: device with clip distances failed (%s); retrying without them", SDL_GetError());
++            SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_CLIP_DISTANCE_BOOLEAN, false);
++            Device = SDL_CreateGPUDeviceWithProperties(props);
++            ClipDistanceSupported = false;
++        }
++        SDL_DestroyProperties(props);
++    }
+     if (!Device) return Fail("CreateGPUDevice");
+     PresentCopySupported = CKSdlGpuSupportsSwapchainCopy(SDL_GetGPUDeviceDriver(Device));
+     // Keep the SDL default depth explicit. A third queued frame improves peak

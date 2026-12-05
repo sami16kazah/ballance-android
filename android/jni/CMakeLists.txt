@@ -1,0 +1,10 @@
+# libimport.so: unpacks the player's own Ballance archive (the RAR self-extractor Setup.exe, a .rar or a .zip)
+# during the first-start import. Built by tools/build_apk.sh against the static libarchive in out/android/prefix.
+cmake_minimum_required(VERSION 3.22)
+project(BallanceImport C)
+find_library(ARCHIVE_LIB NAMES libarchive.a archive REQUIRED)
+find_path(ARCHIVE_INCLUDE archive.h REQUIRED)
+find_package(ZLIB REQUIRED)
+add_library(import SHARED ArchiveImport.c)
+target_include_directories(import PRIVATE ${ARCHIVE_INCLUDE})
+target_link_libraries(import PRIVATE ${ARCHIVE_LIB} ZLIB::ZLIB log)

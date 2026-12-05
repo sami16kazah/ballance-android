@@ -1,0 +1,521 @@
+diff --git a/src/AndroidPort.cpp b/src/AndroidPort.cpp
+new file mode 100644
+index 0000000..50eb445
+--- /dev/null
++++ b/src/AndroidPort.cpp
+@@ -0,0 +1,129 @@
++// Android port: the JNI entry points the Java app (io.github.sami16kazah.ballance.GameActivity) calls,
++// plus the log file and crash reports. Only built for Android (see CMakeLists.txt).
++#include <jni.h>
++
++#include <SDL3/SDL.h>
++
++#include <dlfcn.h>
++#include <errno.h>
++#include <fcntl.h>
++#include <signal.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <unistd.h>
++#include <unwind.h>
++
++#include <string>
++
++namespace
++{
++    // stdout/stderr (the player's console log, SDL's messages, crash backtraces) go to a file in
++    // Android/data/<package>/files that the player can send with a bug report. The previous run's log is
++    // kept beside it as <name>.prev.log.
++    void OpenLog(const std::string &path)
++    {
++        std::string prev = path.size() > 4 ? path.substr(0, path.size() - 4) + ".prev.log" : path + ".prev";
++        rename(path.c_str(), prev.c_str());
++        const int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_APPEND, 0644);
++        if (fd < 0)
++            return;
++        dup2(fd, 1);
++        dup2(fd, 2);
++        close(fd);
++        setvbuf(stdout, nullptr, _IOLBF, 0);
++        setvbuf(stderr, nullptr, _IONBF, 0);
++    }
++
++    void SDLCALL LogToFile(void *, int category, SDL_LogPriority priority, const char *message)
++    {
++        static const char *names[] = {"", "trace", "verbose", "debug", "info", "warn", "error", "critical"};
++        const char *p = priority >= 0 && priority < (int)(sizeof(names) / sizeof(names[0])) ? names[priority] : "?";
++        fprintf(stderr, "[SDL %s %d] %s\n", p, category, message ? message : "");
++    }
++
++    struct Frames
++    {
++        int depth;
++    };
++
++    _Unwind_Reason_Code Frame(struct _Unwind_Context *context, void *arg)
++    {
++        Frames *f = static_cast<Frames *>(arg);
++        const uintptr_t pc = _Unwind_GetIP(context);
++        if (!pc)
++            return _URC_END_OF_STACK;
++        Dl_info info = {};
++        if (dladdr(reinterpret_cast<void *>(pc), &info) && info.dli_fname)
++        {
++            const char *lib = strrchr(info.dli_fname, '/');
++            dprintf(2, "  #%02d pc %p %s+0x%lx %s\n", f->depth, reinterpret_cast<void *>(pc), lib ? lib + 1 : info.dli_fname,
++                    static_cast<unsigned long>(pc - reinterpret_cast<uintptr_t>(info.dli_fbase)),
++                    info.dli_sname ? info.dli_sname : "");
++        }
++        else
++        {
++            dprintf(2, "  #%02d pc %p\n", f->depth, reinterpret_cast<void *>(pc));
++        }
++        return ++f->depth < 48 ? _URC_NO_REASON : _URC_END_OF_STACK;
++    }
++
++    // A crash prints its stack (library + offset, symbolised against out/android/symbols) to the log.
++    void Crashed(int sig, siginfo_t *info, void *)
++    {
++        dprintf(2, "\n[crash] signal %d (%s), fault address %p\n", sig, strsignal(sig), info ? info->si_addr : nullptr);
++        Frames f = {0};
++        _Unwind_Backtrace(Frame, &f);
++        signal(sig, SIG_DFL);
++        raise(sig);
++    }
++
++    void CrashReports()
++    {
++        struct sigaction action = {};
++        action.sa_sigaction = Crashed;
++        action.sa_flags = SA_SIGINFO;
++        for (int sig : {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT})
++            sigaction(sig, &action, nullptr);
++    }
++} // namespace
++
++extern "C"
++{
++    // The working directory becomes the game's Bin folder (the player's runtime base: Player.ini,
++    // CK2_3D.ini, Fonts) and the log file opens.
++    JNIEXPORT jboolean JNICALL Java_io_github_sami16kazah_ballance_GameActivity_nativeSetGameDir(JNIEnv *env, jclass,
++                                                                                               jstring dir, jstring log)
++    {
++        if (const char *logPath = env->GetStringUTFChars(log, nullptr))
++        {
++            OpenLog(logPath);
++            env->ReleaseStringUTFChars(log, logPath);
++        }
++        CrashReports();
++        SDL_SetLogOutputFunction(LogToFile, nullptr);
++        SDL_SetLogPriority(SDL_LOG_CATEGORY_GPU, SDL_LOG_PRIORITY_INFO);
++        SDL_SetLogPriority(SDL_LOG_CATEGORY_VIDEO, SDL_LOG_PRIORITY_INFO);
++        SDL_SetLogPriority(SDL_LOG_CATEGORY_AUDIO, SDL_LOG_PRIORITY_INFO);
++        SDL_SetLogPriority(SDL_LOG_CATEGORY_APPLICATION, SDL_LOG_PRIORITY_INFO);
++        const char *path = env->GetStringUTFChars(dir, nullptr);
++        const bool ok = path && chdir(path) == 0;
++        if (path)
++        {
++            fprintf(stderr, "[android] game folder %s: %s\n", path, ok ? "ok" : strerror(errno));
++            env->ReleaseStringUTFChars(dir, path);
++        }
++        return ok ? JNI_TRUE : JNI_FALSE;
++    }
++
++    // A line from the Java side in the log (the build, the phone, how the previous run ended).
++    JNIEXPORT void JNICALL Java_io_github_sami16kazah_ballance_GameActivity_nativeLog(JNIEnv *env, jclass, jstring line)
++    {
++        if (const char *text = env->GetStringUTFChars(line, nullptr))
++        {
++            fprintf(stderr, "%s\n", text);
++            env->ReleaseStringUTFChars(line, text);
++        }
++    }
++} // extern "C"
+diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
+index 7db7162..1748936 100644
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -47,6 +47,7 @@ set(PLAYER_HEADERS
+         GameConfig.h
+         PlayerOptions.h
+         PlayerSdlShortcuts.h
++        PortHooks.h
+         ScriptUtils.h
+         CmdlineParser.h
+         IniFile.h
+@@ -60,6 +61,7 @@ set(PLAYER_SOURCES
+         GameConfig.cpp
+         PlayerOptions.cpp
+         PlayerSdlShortcuts.cpp
++        PortHooks.cpp
+         Hotfix.cpp
+         CmdlineParser.cpp
+         IniFile.cpp
+@@ -70,6 +72,9 @@ set(PLAYER_SOURCES
+ if (WIN32)
+     list(APPEND PLAYER_SOURCES "${_player_resource_file}")
+ endif ()
++if (ANDROID)
++    list(APPEND PLAYER_SOURCES AndroidPort.cpp)
++endif ()
+ 
+ if (BALLANCE_BUILD_STATIC)
+     list(APPEND PLAYER_SOURCES StaticPlugins.cpp)
+@@ -132,13 +137,19 @@ if (BALLANCE_BUILD_STATIC)
+     )
+ endif ()
+ 
+-add_executable(${PLAYER_NAME} ${PLAYER_HEADERS} ${PLAYER_SOURCES})
++if (ANDROID)
++    # Android: SDL's Java activity loads libmain.so and calls its SDL_main.
++    add_library(${PLAYER_NAME} SHARED ${PLAYER_HEADERS} ${PLAYER_SOURCES})
++    set_target_properties(${PLAYER_NAME} PROPERTIES OUTPUT_NAME main)
++    target_link_libraries(${PLAYER_NAME} PRIVATE android log)
++else ()
++    add_executable(${PLAYER_NAME} ${PLAYER_HEADERS} ${PLAYER_SOURCES})
++    set_target_properties(${PLAYER_NAME} PROPERTIES
++            OUTPUT_NAME ${PLAYER_NAME}
++    )
++endif ()
+ target_compile_features(${PLAYER_NAME} PRIVATE cxx_std_17)
+ 
+-set_target_properties(${PLAYER_NAME} PROPERTIES
+-        OUTPUT_NAME ${PLAYER_NAME}
+-)
+-
+ if (WIN32)
+     set_target_properties(${PLAYER_NAME} PROPERTIES WIN32_EXECUTABLE TRUE)
+     if (MSVC)
+@@ -207,6 +218,7 @@ find_path(PLAYER_BUILDING_BLOCKS_INCLUDE_DIR
+               "${CMAKE_CURRENT_SOURCE_DIR}/../../NeMo2/Source/BuildingBlocks"
+               "${CMAKE_CURRENT_SOURCE_DIR}/../../BuildingBlocks"
+         DOC "BuildingBlocks source directory providing the TT player interface"
++        NO_CMAKE_FIND_ROOT_PATH
+         REQUIRED)
+ 
+ target_include_directories(${PLAYER_NAME} PRIVATE
+diff --git a/src/GamePlayer.cpp b/src/GamePlayer.cpp
+index ad83888..a6b5afb 100644
+--- a/src/GamePlayer.cpp
++++ b/src/GamePlayer.cpp
+@@ -15,6 +15,7 @@
+ #endif
+ #include "Logger.h"
+ #include "PlayerSdlShortcuts.h"
++#include "PortHooks.h"
+ #include "Utils.h"
+ #include "InterfaceManager.h"
+ #include "VxUserConfig.h"
+@@ -327,6 +328,11 @@ bool CGamePlayer::Init(const CGameConfig &runtimeConfig, const CGameConfig &pers
+         SDL_RaiseWindow(m_SdlWindow);
+     }
+ 
++#ifdef __ANDROID__
++    // The window is always the whole screen: render at its pixel size whatever Player.ini asked for.
++    OnSize();
++#endif
++
+     m_State = eReady;
+     return true;
+ }
+@@ -484,6 +490,9 @@ bool CGamePlayer::Update()
+     m_AltEnterShortcutDown = shortcutState.altEnterDown;
+     m_AltF4ShortcutDown = shortcutState.altF4Down;
+ 
++    if (!porthooks::BeforeFrame())
++        return false;
++
+     float beforeRender = 0.0f;
+     float beforeProcess = 0.0f;
+     m_TimeManager->GetTimeToWaitForLimits(beforeRender, beforeProcess);
+@@ -496,6 +505,7 @@ bool CGamePlayer::Update()
+     {
+         m_TimeManager->ResetChronos(TRUE, FALSE);
+         Render();
++        porthooks::AfterRender();
+     }
+ 
+     return true;
+@@ -536,6 +546,7 @@ void CGamePlayer::Play()
+ {
+     m_State = ePlaying;
+     m_CKContext->Play();
++    porthooks::Init(m_SdlWindow, m_RenderContext);
+     CLogger::Get().Debug("Game is playing.");
+ }
+ 
+diff --git a/src/Logger.cpp b/src/Logger.cpp
+index 13d965d..7d5dfb9 100644
+--- a/src/Logger.cpp
++++ b/src/Logger.cpp
+@@ -122,7 +122,7 @@ void CLogger::Log(const char *level, const char *fmt, va_list args)
+     GetLocalTime(&sys);
+ #else
+     struct timespec ts;
+-    timespec_get(&ts, TIME_UTC);
++    clock_gettime(CLOCK_REALTIME, &ts);
+     struct tm sys;
+ #if defined(_POSIX_THREAD_SAFE_FUNCTIONS)
+     localtime_r(&ts.tv_sec, &sys);
+diff --git a/src/Player.cpp b/src/Player.cpp
+index eca832c..4a49256 100644
+--- a/src/Player.cpp
++++ b/src/Player.cpp
+@@ -1,4 +1,5 @@
+ #include <SDL3/SDL.h>
++#include <stdlib.h>
+ #include <SDL3/SDL_main.h>
+ 
+ #include "CmdlineParser.h"
+@@ -16,6 +17,11 @@ int main(int argc, char **argv)
+ {
+     SDL_SetMainReady();
+     XString runtimeBase = utils::GetExecutableDirectory();
++#ifdef __ANDROID__
++    // Android: the launcher imports the game into the app's files folder and names its Bin/ here.
++    if (const char *base = getenv("BALLANCE_BASE"))
++        runtimeBase = base;
++#endif
+ 
+     CmdlineParser parser(argc, argv);
+ 
+@@ -86,3 +92,11 @@ static void ShowErrorMessage(const char *text)
+ {
+     SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Error", text ? text : "Error", NULL);
+ }
++
++#ifdef __ANDROID__
++// SDL's Android activity looks up SDL_main in libmain.so.
++extern "C" __attribute__((visibility("default"))) int SDL_main(int argc, char **argv)
++{
++    return main(argc, argv);
++}
++#endif
+diff --git a/src/PortHooks.cpp b/src/PortHooks.cpp
+new file mode 100644
+index 0000000..35e6f9d
+--- /dev/null
++++ b/src/PortHooks.cpp
+@@ -0,0 +1,189 @@
++#include "PortHooks.h"
++
++#include <SDL3/SDL.h>
++
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++#include <string>
++#include <vector>
++
++#include "CKAll.h"
++#include "Logger.h"
++
++namespace
++{
++    struct Command
++    {
++        Uint64 at = 0;
++        std::string verb;
++        std::string arg;
++        float x = 0.0f, y = 0.0f;
++    };
++
++    SDL_Window *g_Window = nullptr;
++    CKRenderContext *g_RenderContext = nullptr;
++    std::vector<Command> g_Commands;
++    size_t g_Next = 0;
++    Uint64 g_Start = 0;
++    std::vector<std::string> g_PendingShots;
++
++    void LoadScript(const char *path)
++    {
++        FILE *f = fopen(path, "r");
++        if (!f)
++        {
++            CLogger::Get().Error("[porthooks] cannot open input script %s", path);
++            return;
++        }
++        char line[512];
++        Uint64 last = 0;
++        while (fgets(line, sizeof(line), f))
++        {
++            char *p = line;
++            while (*p == ' ' || *p == '\t') ++p;
++            if (*p == '#' || *p == '\n' || *p == '\r' || *p == '\0') continue;
++            bool relative = *p == '+';
++            if (relative) ++p;
++            char verb[64] = {}, a1[256] = {}, a2[64] = {};
++            unsigned long long ms = 0;
++            int n = sscanf(p, "%llu %63s %255s %63s", &ms, verb, a1, a2);
++            if (n < 2) continue;
++            Command c;
++            c.at = relative ? last + ms : ms;
++            last = c.at;
++            c.verb = verb;
++            c.arg = a1;
++            if (c.verb == "click" && n >= 4)
++            {
++                c.x = (float)atof(a1);
++                c.y = (float)atof(a2);
++            }
++            g_Commands.push_back(c);
++        }
++        fclose(f);
++        CLogger::Get().Info("[porthooks] %d scripted commands from %s", (int)g_Commands.size(), path);
++    }
++
++    void PushKey(SDL_Scancode sc, bool down)
++    {
++        SDL_Event e;
++        SDL_zero(e);
++        e.type = down ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
++        e.key.timestamp = SDL_GetTicksNS();
++        e.key.windowID = SDL_GetWindowID(g_Window);
++        e.key.scancode = sc;
++        e.key.key = SDL_GetKeyFromScancode(sc, SDL_KMOD_NONE, false);
++        e.key.down = down;
++        SDL_PushEvent(&e);
++    }
++
++    void PushClick(float x, float y, bool down)
++    {
++        SDL_Event e;
++        SDL_zero(e);
++        e.type = SDL_EVENT_MOUSE_MOTION;
++        e.motion.timestamp = SDL_GetTicksNS();
++        e.motion.windowID = SDL_GetWindowID(g_Window);
++        e.motion.x = x;
++        e.motion.y = y;
++        SDL_PushEvent(&e);
++        SDL_zero(e);
++        e.type = down ? SDL_EVENT_MOUSE_BUTTON_DOWN : SDL_EVENT_MOUSE_BUTTON_UP;
++        e.button.timestamp = SDL_GetTicksNS();
++        e.button.windowID = SDL_GetWindowID(g_Window);
++        e.button.button = SDL_BUTTON_LEFT;
++        e.button.down = down;
++        e.button.clicks = 1;
++        e.button.x = x;
++        e.button.y = y;
++        SDL_PushEvent(&e);
++    }
++
++    struct Release
++    {
++        Uint64 at;
++        SDL_Scancode key;
++        bool click;
++        float x, y;
++    };
++    std::vector<Release> g_Releases;
++}
++
++namespace porthooks
++{
++    void Init(SDL_Window *window, CKRenderContext *renderContext)
++    {
++        g_Window = window;
++        g_RenderContext = renderContext;
++        const char *script = SDL_getenv("BALLANCE_INPUT_SCRIPT");
++        if (script && *script)
++            LoadScript(script);
++    }
++
++    bool BeforeFrame()
++    {
++        if (!g_Window) return true;
++        Uint64 now = SDL_GetTicks();
++        if (!g_Start) g_Start = now;
++        Uint64 t = now - g_Start;
++
++        for (size_t i = 0; i < g_Releases.size();)
++        {
++            if (g_Releases[i].at <= t)
++            {
++                if (g_Releases[i].click) PushClick(g_Releases[i].x, g_Releases[i].y, false);
++                else PushKey(g_Releases[i].key, false);
++                g_Releases.erase(g_Releases.begin() + (long)i);
++            }
++            else ++i;
++        }
++
++        while (g_Next < g_Commands.size() && g_Commands[g_Next].at <= t)
++        {
++            const Command &c = g_Commands[g_Next++];
++            if (c.verb == "quit")
++            {
++                CLogger::Get().Info("[porthooks] quit at %llu ms", (unsigned long long)t);
++                return false;
++            }
++            if (c.verb == "shot")
++            {
++                g_PendingShots.push_back(c.arg);
++                continue;
++            }
++            if (c.verb == "click")
++            {
++                PushClick(c.x, c.y, true);
++                g_Releases.push_back({t + 80, SDL_SCANCODE_UNKNOWN, true, c.x, c.y});
++                continue;
++            }
++            SDL_Scancode sc = SDL_GetScancodeFromName(c.arg.c_str());
++            if (sc == SDL_SCANCODE_UNKNOWN)
++            {
++                CLogger::Get().Error("[porthooks] unknown key '%s'", c.arg.c_str());
++                continue;
++            }
++            if (c.verb == "down") PushKey(sc, true);
++            else if (c.verb == "up") PushKey(sc, false);
++            else if (c.verb == "tap")
++            {
++                PushKey(sc, true);
++                g_Releases.push_back({t + 80, sc, false, 0, 0});
++            }
++        }
++        return true;
++    }
++
++    void AfterRender()
++    {
++        if (g_PendingShots.empty() || !g_RenderContext) return;
++        for (const std::string &file : g_PendingShots)
++        {
++            CKERROR err = g_RenderContext->DumpToFile((CKSTRING)file.c_str(), nullptr, VXBUFFER_BACKBUFFER);
++            CLogger::Get().Info("[porthooks] shot %s -> %d", file.c_str(), (int)err);
++        }
++        g_PendingShots.clear();
++    }
++}
+diff --git a/src/PortHooks.h b/src/PortHooks.h
+new file mode 100644
+index 0000000..2129421
+--- /dev/null
++++ b/src/PortHooks.h
+@@ -0,0 +1,25 @@
++#ifndef PLAYER_PORTHOOKS_H
++#define PLAYER_PORTHOOKS_H
++
++// Android port: test and debug hooks driven by environment variables.
++//   BALLANCE_INPUT_SCRIPT=<file>  timed input, one command per line:
++//       <ms> down|up|tap <SDL scancode name>     e.g. "4000 tap Return", "9000 down Up"
++//       <ms> click <x> <y>                         left click at window coordinates
++//       <ms> shot <file.bmp>                       dump the back buffer after the next render
++//       <ms> quit
++//     <ms> counts from the first frame; "+<ms>" is relative to the previous line.
++// Engine messages go to the player log (see Logger) as well as stderr.
++
++struct SDL_Window;
++class CKRenderContext;
++
++namespace porthooks
++{
++    void Init(SDL_Window *window, CKRenderContext *renderContext);
++    // Before Process(): pushes due input. Returns false when the script asked to quit.
++    bool BeforeFrame();
++    // After Render(): writes pending screenshots.
++    void AfterRender();
++}
++
++#endif // PLAYER_PORTHOOKS_H
