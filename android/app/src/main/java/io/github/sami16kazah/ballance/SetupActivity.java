@@ -140,7 +140,9 @@ public class SetupActivity extends Activity {
         for (int i = Math.max(0, lines.length - 30); i < lines.length; i++) tail.append(lines[i]).append('\n');
         button(root, "Copy the log (to paste it in a bug report)", v -> {
             android.content.ClipboardManager cb = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
-            String all = (ended != null ? ended + "\n" : "") + text;
+            File prev = new File(log.getParentFile(), "ballance.prev.log");
+            String all = (ended != null ? ended + "\n" : "") + "=== ballance.log ===\n" + text
+                    + (prev.isFile() ? "\n=== ballance.prev.log ===\n" + GameData.readText(prev) : "");
             if (all.length() > 200_000) all = all.substring(all.length() - 200_000);
             cb.setPrimaryClip(android.content.ClipData.newPlainText("ballance.log", all));
             android.widget.Toast.makeText(this, "Log copied", android.widget.Toast.LENGTH_SHORT).show();

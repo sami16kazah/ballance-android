@@ -78,6 +78,9 @@ public class GameActivity extends SDLActivity {
         if (mBrokenLibraries || mLayout == null) return;
         nativeSetGameDir(bin.getAbsolutePath(), GameData.logFile(this).getAbsolutePath());
         logStart();
+        for (long ms : new long[]{3000, 8000, 15000})
+            ui.postDelayed(() -> log("[android] after " + ms / 1000 + " s: " + org.libsdl.app.SDLDiag.state()), ms);
+        ui.postDelayed(this::dumpLogcat, 16000);
         if (prefs.getBoolean("touchControls", true)) {
             pad = new TouchPad(this);
             mLayout.addView(pad, new ViewGroup.LayoutParams(
@@ -124,6 +127,42 @@ public class GameActivity extends SDLActivity {
         }
     }
 
+    private final android.os.Handler ui = new android.os.Handler(android.os.Looper.getMainLooper());
+
+    /** Android's log of this process (SDL's Java messages, system errors) into the game's log. */
+    private void dumpLogcat() {
+        new Thread(() -> {
+            try {
+                Process p = Runtime.getRuntime().exec(new String[]{"logcat", "-d", "-v", "threadtime",
+                        "--pid=" + android.os.Process.myPid()});
+                java.util.ArrayDeque<String> lines = new java.util.ArrayDeque<>();
+                try (java.io.BufferedReader r = new java.io.BufferedReader(new java.io.InputStreamReader(p.getInputStream()))) {
+                    String line;
+                    while ((line = r.readLine()) != null) {
+                        lines.add(line);
+                        if (lines.size() > 250) lines.removeFirst();
+                    }
+                }
+                log("[android] logcat of this process (last " + lines.size() + " lines):");
+                for (String line : lines) log("[logcat] " + line);
+            } catch (Throwable e) {
+                log("[android] logcat failed: " + e);
+            }
+        }, "logcat-dump").start();
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        log("[android] window focus " + hasFocus);
+        super.onWindowFocusChanged(hasFocus);
+    }
+
+    @Override
+    protected void onResume() {
+        log("[android] resume");
+        super.onResume();
+    }
+
     @Override
     public void onTrimMemory(int level) {
         log("[android] memory pressure (onTrimMemory " + level + ")");
@@ -143,6 +182,7 @@ public class GameActivity extends SDLActivity {
 
     @Override
     protected void onPause() {
+        log("[android] pause");
         if (pad != null) pad.releaseAll();
         super.onPause();
     }

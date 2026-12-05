@@ -1,9 +1,9 @@
 diff --git a/src/AndroidPort.cpp b/src/AndroidPort.cpp
 new file mode 100644
-index 0000000..53e3ff2
+index 0000000..94cb63d
 --- /dev/null
 +++ b/src/AndroidPort.cpp
-@@ -0,0 +1,186 @@
+@@ -0,0 +1,196 @@
 +// Android port: the JNI entry points the Java app (io.github.sami16kazah.ballance.GameActivity) calls,
 +// plus the log file and crash reports. Only built for Android (see CMakeLists.txt).
 +#include <jni.h>
@@ -35,6 +35,11 @@ index 0000000..53e3ff2
 +    // kept beside it as <name>.prev.log.
 +    void OpenLog(const std::string &path)
 +    {
++        // once per process: an activity created again must not move the running game's log aside
++        static bool opened = false;
++        if (opened)
++            return;
++        opened = true;
 +        std::string prev = path.size() > 4 ? path.substr(0, path.size() - 4) + ".prev.log" : path + ".prev";
 +        rename(path.c_str(), prev.c_str());
 +        const int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_APPEND, 0644);
@@ -166,10 +171,15 @@ index 0000000..53e3ff2
 +            OpenLog(logPath);
 +            env->ReleaseStringUTFChars(log, logPath);
 +        }
-+        CrashReports();
-+        SDL_SetLogOutputFunction(LogToFile, nullptr);
-+        SDL_SetLogPriorities(SDL_LOG_PRIORITY_DEBUG);
-+        std::thread(Watchdog).detach();
++        static bool started = false;
++        if (!started)
++        {
++            started = true;
++            CrashReports();
++            SDL_SetLogOutputFunction(LogToFile, nullptr);
++            SDL_SetLogPriorities(SDL_LOG_PRIORITY_DEBUG);
++            std::thread(Watchdog).detach();
++        }
 +        const char *path = env->GetStringUTFChars(dir, nullptr);
 +        const bool ok = path && chdir(path) == 0;
 +        if (path)
