@@ -197,7 +197,7 @@ index 7db7162..1748936 100644
  
  target_include_directories(${PLAYER_NAME} PRIVATE
 diff --git a/src/GamePlayer.cpp b/src/GamePlayer.cpp
-index ad83888..a6b5afb 100644
+index ad83888..ad6c513 100644
 --- a/src/GamePlayer.cpp
 +++ b/src/GamePlayer.cpp
 @@ -15,6 +15,7 @@
@@ -208,6 +208,15 @@ index ad83888..a6b5afb 100644
  #include "Utils.h"
  #include "InterfaceManager.h"
  #include "VxUserConfig.h"
+@@ -202,7 +203,7 @@ static bool SetCompositionEnvironment(const char *resolvedFile)
+ 
+ static void ConfigureSdlVideoDriver()
+ {
+-#if defined(__linux__)
++#if defined(__linux__) && !defined(__ANDROID__)
+     SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "x11,wayland", SDL_HINT_DEFAULT);
+ #endif
+ }
 @@ -327,6 +328,11 @@ bool CGamePlayer::Init(const CGameConfig &runtimeConfig, const CGameConfig &pers
          SDL_RaiseWindow(m_SdlWindow);
      }
