@@ -9,5 +9,7 @@ while read -r name dir; do
     $g ls-files --others --exclude-standard -z | xargs -0 -r $g add -N --
     $g diff --binary --ignore-submodules=all HEAD > "patches/$name.patch"
     [ -s "patches/$name.patch" ] || rm -f "patches/$name.patch"
-    [ -f "patches/$name.patch" ] && echo "patches/$name.patch: $(grep -c '^diff --git' "patches/$name.patch") files"
+    if [ -f "patches/$name.patch" ]; then
+        echo "patches/$name.patch: $(grep -c '^diff --git' "patches/$name.patch") files"
+    fi
 done < patches/series

@@ -1,15 +1,16 @@
 diff --git a/src/AndroidPort.cpp b/src/AndroidPort.cpp
 new file mode 100644
-index 0000000..960429d
+index 0000000..4e5f982
 --- /dev/null
 +++ b/src/AndroidPort.cpp
-@@ -0,0 +1,207 @@
+@@ -0,0 +1,238 @@
 +// Android port: the JNI entry points the Java app (io.github.sami16kazah.ballance.GameActivity) calls,
 +// plus the log file and crash reports. Only built for Android (see CMakeLists.txt).
 +#include <jni.h>
 +
 +#include <SDL3/SDL.h>
 +
++#include <dirent.h>
 +#include <dlfcn.h>
 +#include <errno.h>
 +#include <fcntl.h>
@@ -111,10 +112,38 @@ index 0000000..960429d
 +    void StackDump(int, siginfo_t *, void *)
 +    {
 +        const pid_t self = (pid_t)syscall(SYS_gettid);
-+        dprintf(2, "[watchdog] native stack of %s (last game step: %s):\n",
-+                self == getpid() ? "the UI thread" : "the game thread", g_LastStep.load());
++        dprintf(2, "[watchdog] native stack of thread %d%s (last game step: %s):\n", (int)self,
++                self == getpid() ? " (UI)" : self == g_GameThread.load() ? " (game)" : "", g_LastStep.load());
 +        Frames f = {0};
 +        _Unwind_Backtrace(Frame, &f);
++    }
++
++    // Every other thread's stack, once (GPU driver and engine worker threads show what the game waits for).
++    void DumpOtherThreads(pid_t game)
++    {
++        usleep(300 * 1000);
++        DIR *dir = opendir("/proc/self/task");
++        if (!dir)
++            return;
++        const pid_t self = (pid_t)syscall(SYS_gettid);
++        while (struct dirent *e = readdir(dir))
++        {
++            const pid_t tid = (pid_t)atoi(e->d_name);
++            if (tid <= 0 || tid == game || tid == self)
++                continue;
++            char path[64], name[32] = {0};
++            snprintf(path, sizeof(path), "/proc/self/task/%d/comm", tid);
++            if (FILE *f = fopen(path, "r"))
++            {
++                if (fgets(name, sizeof(name), f))
++                    name[strcspn(name, "\n")] = 0;
++                fclose(f);
++            }
++            dprintf(2, "[watchdog] thread %d (%s):\n", tid, name);
++            syscall(SYS_tgkill, getpid(), tid, SIGUSR2);
++            usleep(150 * 1000);
++        }
++        closedir(dir);
 +    }
 +
 +    void Watchdog()
@@ -140,6 +169,8 @@ index 0000000..960429d
 +                continue;
 +            dprintf(2, "[watchdog] game thread silent for %lld ms\n", (long long)silent);
 +            syscall(SYS_tgkill, getpid(), tid, SIGUSR2);
++            if (dumps == 0)
++                DumpOtherThreads(tid);
 +            ++dumps;
 +            usleep(9000 * 1000);
 +        }

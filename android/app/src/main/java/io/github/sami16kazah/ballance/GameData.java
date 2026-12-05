@@ -259,12 +259,17 @@ final class GameData {
         for (String name : list) copyAssets(am, path + "/" + name, new File(dest, name));
     }
 
+    /** The file's text (its last 4 MB), read to its end: the size Android reports for a file another
+     *  process is writing can be out of date. */
     static String readText(File f) {
         try (InputStream in = new FileInputStream(f)) {
-            byte[] b = new byte[(int) Math.min(f.length(), 1 << 20)];
-            int n = 0, r;
-            while (n < b.length && (r = in.read(b, n, b.length - n)) > 0) n += r;
-            return new String(b, 0, n, StandardCharsets.UTF_8);
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[1 << 16];
+            int r;
+            while ((r = in.read(buf)) > 0) out.write(buf, 0, r);
+            byte[] b = out.toByteArray();
+            int from = Math.max(0, b.length - (4 << 20));
+            return new String(b, from, b.length - from, StandardCharsets.UTF_8);
         } catch (IOException e) {
             return "";
         }

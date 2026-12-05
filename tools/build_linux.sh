@@ -11,7 +11,7 @@ tools/fetch_deps.sh
 [ "${1:-}" = clean ] && rm -rf out/linux/engine
 mkdir -p out/linux/src
 [ -d out/linux/src/SDL3-3.4.20 ] || tar -xzf deps/SDL3-3.4.20.tar.gz -C out/linux/src
-"$ENGINE" run --rm -v "$PWD":/w:z -w /w ballance-linux-build bash -c '
+"$ENGINE" run --rm -v "$PWD":/w:z -w /w -e EXTRA_CXXFLAGS="${EXTRA_CXXFLAGS:-}" ballance-linux-build bash -c '
   set -e
   J=$(nproc); P=/w/out/linux/prefix; B=/w/out/linux
   if [ ! -f $P/lib/libSDL3.so ]; then echo "== SDL3"
@@ -22,7 +22,7 @@ mkdir -p out/linux/src
   echo "== Ballanced"
   cmake -S engine -B $B/engine -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DBALLANCE_TARGET_ARCH=x64 \
       -DBALLANCE_BUILD_STATIC=ON -DBUILD_TESTING=OFF -DCMAKE_PREFIX_PATH=$P \
-      -DCMAKE_BUILD_RPATH="\$ORIGIN" -DCMAKE_INSTALL_RPATH="\$ORIGIN" > $B/engine-configure.log 2>&1 \
+      -DCMAKE_BUILD_RPATH="\$ORIGIN" -DCMAKE_INSTALL_RPATH="\$ORIGIN" -DCMAKE_CXX_FLAGS="$EXTRA_CXXFLAGS" > $B/engine-configure.log 2>&1 \
       || { tail -40 $B/engine-configure.log; exit 1; }
   cmake --build $B/engine --target stage -j $J > $B/engine-build.log 2>&1 \
       || { grep -nE "FAILED|error:|undefined reference" $B/engine-build.log | head -60; exit 1; }

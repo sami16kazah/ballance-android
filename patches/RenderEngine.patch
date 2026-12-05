@@ -1,5 +1,5 @@
 diff --git a/src/CKRasterizer/CKSdlGpuRasterizer/Native/CKSdlGpuPipeline.cpp b/src/CKRasterizer/CKSdlGpuRasterizer/Native/CKSdlGpuPipeline.cpp
-index 06b548e7..3e01a48a 100644
+index 06b548e7..f5993364 100644
 --- a/src/CKRasterizer/CKSdlGpuRasterizer/Native/CKSdlGpuPipeline.cpp
 +++ b/src/CKRasterizer/CKSdlGpuRasterizer/Native/CKSdlGpuPipeline.cpp
 @@ -217,7 +217,13 @@ static void DescribePipeline(const CKSdlGpuProgram &program, const CKSdlGpuDraw
@@ -16,6 +16,93 @@ index 06b548e7..3e01a48a 100644
      info.rasterizer_state.cull_mode = cull == 1 ? SDL_GPU_CULLMODE_FRONT : (cull == 2 ? SDL_GPU_CULLMODE_BACK : SDL_GPU_CULLMODE_NONE);
      info.rasterizer_state.front_face = state.Hi & CKRST_STATE_FRONT_CCW ? SDL_GPU_FRONTFACE_COUNTER_CLOCKWISE : SDL_GPU_FRONTFACE_CLOCKWISE;
      info.rasterizer_state.enable_depth_clip = draw.State.DepthClipEnabled != FALSE;
+@@ -275,6 +281,16 @@ SDL_GPUGraphicsPipeline *CKSdlGpuRasterizerContext::Pipeline(const CKSdlGpuDraw
+             if (owner) *owner = program;
+             return UsePipeline(*found);
+         }
++#if defined(__ANDROID__) || defined(CKRE_SYNC_SPECIALIZED_PIPELINES)
++        if (WaitForSpecializedPipeline(*program, draw, key, color, depth, samples)) {
++            found = program->Pipelines.FindPtr(key);
++            if (found && found->Pipeline) {
++                if (owner) *owner = program;
++                return UsePipeline(*found);
++            }
++        }
++        found = program->Pipelines.FindPtr(key);
++#endif
+         if (!found) {
+             QueuePipeline(draw, color, depth, samples, CKSDLGPU_JOB_NORMAL);
+         } else {
+@@ -303,6 +319,10 @@ SDL_GPUGraphicsPipeline *CKSdlGpuRasterizerContext::Pipeline(const CKSdlGpuDraw
+         const uint64_t start = SDL_GetTicksNS();
+         found = CreatePipeline(*program, key, draw, color, depth, samples);
+         const uint64_t elapsed = SDL_GetTicksNS() - start;
++        if (elapsed > 250000000ull)
++            SDL_Log("SDL_gpu: pipeline took %llu ms to build (%s program, fragment shader %u bytes)",
++                    (unsigned long long)(elapsed / 1000000), program->Fallback ? "specialized" : "precompiled",
++                    program->Fragment ? (unsigned)program->Fragment->Desc.CodeSize : 0u);
+         ++m_FFJitStats.SynchronousRequests;
+         m_FFJitStats.SynchronousNs += elapsed;
+         m_FFJitStats.SynchronousMaxNs = std::max(m_FFJitStats.SynchronousMaxNs, elapsed);
+@@ -462,6 +482,58 @@ bool CKSdlGpuRasterizerContext::QueuePipeline(const CKSdlGpuDraw &draw,
+     return true;
+ }
+ 
++#if defined(__ANDROID__) || defined(CKRE_SYNC_SPECIALIZED_PIPELINES)
++bool CKSdlGpuRasterizerContext::WaitForSpecializedPipeline(CKSdlGpuProgram &program, const CKSdlGpuDraw &draw,
++    const CKSdlGpuPipelineKey &key, SDL_GPUTextureFormat color, SDL_GPUTextureFormat depth,
++    SDL_GPUSampleCount samples)
++{
++    const Uint64 start = SDL_GetTicksNS();
++    CKSdlGpuPipelineEntry *found = program.Pipelines.FindPtr(key);
++    if (!found) {
++        // Finished jobs free the queue budget this pipeline needs.
++        if (!QueuePipeline(draw, color, depth, samples, CKSDLGPU_JOB_NORMAL)) {
++            CollectJobs(SDL_MAX_UINT64);
++            QueuePipeline(draw, color, depth, samples, CKSDLGPU_JOB_NORMAL);
++        }
++    } else if (CKSdlGpuJob **idle = program.IdlePipelines.FindPtr(key)) {
++        Worker.Promote(*idle);
++        program.IdlePipelines.Remove(key);
++    }
++    // The pipeline job waits for the program's shader job, which may wait for the job creating the
++    // precompiled shaders: claim what can run now, collect what the workers finished, repeat.
++    const Uint64 deadline = start + 30000000000ull;
++    for (;;) {
++        found = program.Pipelines.FindPtr(key);
++        if (!found || found->Pipeline || found->Failed)
++            break;
++        ClaimShaders(program);
++        found = program.Pipelines.FindPtr(key);
++        if (found && found->Job) {
++            if (CKSdlGpuJob *job = Worker.Claim(found->Job)) {
++                job->Complete();
++                delete job;
++            }
++        }
++        found = program.Pipelines.FindPtr(key);
++        if (!found || found->Pipeline || found->Failed)
++            break;
++        if (SDL_GetTicksNS() > deadline) {
++            SDL_Log("SDL_gpu: specialized pipeline not ready after 30 s; using the precompiled one");
++            break;
++        }
++        CollectJobs(SDL_MAX_UINT64);
++        SDL_Delay(1);
++    }
++    found = program.Pipelines.FindPtr(key);
++    const Uint64 elapsed = SDL_GetTicksNS() - start;
++    if (elapsed > 250000000ull || !found || !found->Pipeline)
++        SDL_Log("SDL_gpu: specialized pipeline %s after %llu ms (fragment shader %u bytes)",
++                found && found->Pipeline ? "built" : "FAILED", (unsigned long long)(elapsed / 1000000),
++                program.Fragment ? (unsigned)program.Fragment->Desc.CodeSize : 0u);
++    return found && found->Pipeline;
++}
++#endif
++
+ bool CKSdlGpuRasterizerContext::ClaimShaders(const CKSdlGpuProgram &program)
+ {
+     // Completed out of the order the jobs ran, which nothing depends on.
 diff --git a/src/CKRasterizer/CKSdlGpuRasterizer/Rasterizer/CKSdlGpuRasterizerContext.cpp b/src/CKRasterizer/CKSdlGpuRasterizer/Rasterizer/CKSdlGpuRasterizerContext.cpp
 index c6593efe..a51a1b77 100644
 --- a/src/CKRasterizer/CKSdlGpuRasterizer/Rasterizer/CKSdlGpuRasterizerContext.cpp
@@ -30,10 +117,24 @@ index c6593efe..a51a1b77 100644
  }
  
 diff --git a/src/CKRasterizer/CKSdlGpuRasterizer/Rasterizer/CKSdlGpuRasterizerContext.h b/src/CKRasterizer/CKSdlGpuRasterizer/Rasterizer/CKSdlGpuRasterizerContext.h
-index b49e49c7..a4f5a5d5 100644
+index b49e49c7..bbe54415 100644
 --- a/src/CKRasterizer/CKSdlGpuRasterizer/Rasterizer/CKSdlGpuRasterizerContext.h
 +++ b/src/CKRasterizer/CKSdlGpuRasterizer/Rasterizer/CKSdlGpuRasterizerContext.h
-@@ -682,6 +682,8 @@ private:
+@@ -391,6 +391,13 @@ private:
+     // Completes now the jobs creating a program's shaders. False when one
+     // is missing.
+     bool ClaimShaders(const CKSdlGpuProgram &Program);
++#if defined(__ANDROID__) || defined(CKRE_SYNC_SPECIALIZED_PIPELINES)
++    // Android port: builds a specialized program's own pipeline now (claiming its jobs) instead of
++    // the precompiled fallback's, which Mali's shader compiler takes minutes or forever to compile.
++    bool WaitForSpecializedPipeline(CKSdlGpuProgram &Program, const CKSdlGpuDraw &Draw,
++                                    const CKSdlGpuPipelineKey &Key, SDL_GPUTextureFormat Color,
++                                    SDL_GPUTextureFormat Depth, SDL_GPUSampleCount Samples);
++#endif
+ 
+     // Snapshot of the current target at RequestReadback, completed by an
+     // owned backend ticket and delivered at a frame boundary.
+@@ -682,6 +689,8 @@ private:
      SDL_ThreadID Thread = 0;
      SDL_GPUShaderFormat ShaderFormat = 0;
      bool ShaderDepthClamp = false;
