@@ -61,6 +61,11 @@ public class GameActivity extends SDLActivity {
             // NeMo2's per-user settings stay inside the app's files
             Os.setenv("BALLANCE_USER_CONFIG_HOME", new File(getExternalFilesDir(null), "config").getAbsolutePath(), true);
             Os.setenv("HOME", getFilesDir().getAbsolutePath(), true);
+            // the renderer's compiled-shader cache (by default next to the engine library, read-only in an APK)
+            File jitCache = new File(getCacheDir(), "CKSdlGpuCache");
+            //noinspection ResultOfMethodCallIgnored
+            jitCache.mkdirs();
+            Os.setenv("CKRE_SDL_GPU_FF_JIT_CACHE", jitCache.getAbsolutePath(), true);
             // landscape only (SDL would otherwise allow any orientation for a resizable window)
             Os.setenv("SDL_ORIENTATIONS", "LandscapeLeft LandscapeRight", true);
             // touches are not mouse clicks: Ballance's menus are keyboard only (the touch pad sends keys)
@@ -140,6 +145,14 @@ public class GameActivity extends SDLActivity {
     protected void onPause() {
         if (pad != null) pad.releaseAll();
         super.onPause();
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        // the engine's globals are not made for a second start in one process: the game runs in its own
+        // process (":game"), which ends with it, and the next Play starts clean
+        if (isFinishing()) System.exit(0);
     }
 
     static void sendKeyDown(int code) {
