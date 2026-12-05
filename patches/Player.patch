@@ -1,9 +1,9 @@
 diff --git a/src/AndroidPort.cpp b/src/AndroidPort.cpp
 new file mode 100644
-index 0000000..50eb445
+index 0000000..53e3ff2
 --- /dev/null
 +++ b/src/AndroidPort.cpp
-@@ -0,0 +1,129 @@
+@@ -0,0 +1,186 @@
 +// Android port: the JNI entry points the Java app (io.github.sami16kazah.ballance.GameActivity) calls,
 +// plus the log file and crash reports. Only built for Android (see CMakeLists.txt).
 +#include <jni.h>
@@ -20,6 +20,11 @@ index 0000000..50eb445
 +#include <string.h>
 +#include <unistd.h>
 +#include <unwind.h>
++#include <sys/syscall.h>
++#include <time.h>
++
++#include <atomic>
++#include <thread>
 +
 +#include <string>
 +
@@ -85,6 +90,45 @@ index 0000000..50eb445
 +        raise(sig);
 +    }
 +
++    // The watchdog: when the game thread has not reached a new step for a while, its stack goes to the log
++    // (SIGUSR2 to that thread; the handler unwinds it there).
++    std::atomic<pid_t> g_GameThread{0};
++    std::atomic<int64_t> g_LastBeatMs{0};
++    std::atomic<const char *> g_LastStep{"start"};
++
++    int64_t NowMs()
++    {
++        struct timespec ts;
++        clock_gettime(CLOCK_MONOTONIC, &ts);
++        return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
++    }
++
++    void StackDump(int, siginfo_t *, void *)
++    {
++        dprintf(2, "[watchdog] game thread stack (last step: %s):\n", g_LastStep.load());
++        Frames f = {0};
++        _Unwind_Backtrace(Frame, &f);
++    }
++
++    void Watchdog()
++    {
++        int dumps = 0;
++        while (dumps < 6)
++        {
++            usleep(1000 * 1000);
++            const pid_t tid = g_GameThread.load();
++            if (!tid)
++                continue;
++            const int64_t silent = NowMs() - g_LastBeatMs.load();
++            if (silent < 8000)
++                continue;
++            dprintf(2, "[watchdog] game thread silent for %lld ms\n", (long long)silent);
++            syscall(SYS_tgkill, getpid(), tid, SIGUSR2);
++            ++dumps;
++            usleep(9000 * 1000);
++        }
++    }
++
 +    void CrashReports()
 +    {
 +        struct sigaction action = {};
@@ -92,8 +136,23 @@ index 0000000..50eb445
 +        action.sa_flags = SA_SIGINFO;
 +        for (int sig : {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT})
 +            sigaction(sig, &action, nullptr);
++        struct sigaction dump = {};
++        dump.sa_sigaction = StackDump;
++        dump.sa_flags = SA_SIGINFO | SA_RESTART;
++        sigaction(SIGUSR2, &dump, nullptr);
 +    }
 +} // namespace
++
++// Called by the game thread at each startup step and every frame (GamePlayer.cpp, Player.cpp).
++void AndroidPortStep(const char *step)
++{
++    if (!g_GameThread.load())
++        g_GameThread = (pid_t)syscall(SYS_gettid);
++    const char *last = g_LastStep.exchange(step);
++    g_LastBeatMs = NowMs();
++    if (last != step)
++        fprintf(stderr, "[step] %s\n", step);
++}
 +
 +extern "C"
 +{
@@ -109,10 +168,8 @@ index 0000000..50eb445
 +        }
 +        CrashReports();
 +        SDL_SetLogOutputFunction(LogToFile, nullptr);
-+        SDL_SetLogPriority(SDL_LOG_CATEGORY_GPU, SDL_LOG_PRIORITY_INFO);
-+        SDL_SetLogPriority(SDL_LOG_CATEGORY_VIDEO, SDL_LOG_PRIORITY_INFO);
-+        SDL_SetLogPriority(SDL_LOG_CATEGORY_AUDIO, SDL_LOG_PRIORITY_INFO);
-+        SDL_SetLogPriority(SDL_LOG_CATEGORY_APPLICATION, SDL_LOG_PRIORITY_INFO);
++        SDL_SetLogPriorities(SDL_LOG_PRIORITY_DEBUG);
++        std::thread(Watchdog).detach();
 +        const char *path = env->GetStringUTFChars(dir, nullptr);
 +        const bool ok = path && chdir(path) == 0;
 +        if (path)
@@ -197,18 +254,25 @@ index 7db7162..1748936 100644
  
  target_include_directories(${PLAYER_NAME} PRIVATE
 diff --git a/src/GamePlayer.cpp b/src/GamePlayer.cpp
-index ad83888..ad6c513 100644
+index ad83888..4bcabb7 100644
 --- a/src/GamePlayer.cpp
 +++ b/src/GamePlayer.cpp
-@@ -15,6 +15,7 @@
+@@ -15,6 +15,14 @@
  #endif
  #include "Logger.h"
  #include "PlayerSdlShortcuts.h"
 +#include "PortHooks.h"
++
++#ifdef __ANDROID__
++void AndroidPortStep(const char *step);
++#define PORT_STEP(s) AndroidPortStep(s)
++#else
++#define PORT_STEP(s) ((void)0)
++#endif
  #include "Utils.h"
  #include "InterfaceManager.h"
  #include "VxUserConfig.h"
-@@ -202,7 +203,7 @@ static bool SetCompositionEnvironment(const char *resolvedFile)
+@@ -202,7 +210,7 @@ static bool SetCompositionEnvironment(const char *resolvedFile)
  
  static void ConfigureSdlVideoDriver()
  {
@@ -217,7 +281,37 @@ index ad83888..ad6c513 100644
      SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "x11,wayland", SDL_HINT_DEFAULT);
  #endif
  }
-@@ -327,6 +328,11 @@ bool CGamePlayer::Init(const CGameConfig &runtimeConfig, const CGameConfig &pers
+@@ -278,18 +286,21 @@ bool CGamePlayer::Init(const CGameConfig &runtimeConfig, const CGameConfig &pers
+     m_Config = runtimeConfig;
+     m_PersistentConfig = persistentConfig;
+ 
++    PORT_STEP("init window");
+     if (!InitWindow())
+     {
+         CLogger::Get().Error("Failed to initialize window!");
+         ShutdownWindow();
+         return false;
+     }
++    PORT_STEP("init engine");
+     if (!InitEngine(m_MainWindow))
+     {
+         CLogger::Get().Error("Failed to initialize CK Engine!");
+         return false;
+     }
+ 
++    PORT_STEP("init driver");
+     if (!InitDriver())
+     {
+         CLogger::Get().Error("Failed to initialize Render Driver!");
+@@ -309,6 +320,7 @@ bool CGamePlayer::Init(const CGameConfig &runtimeConfig, const CGameConfig &pers
+     int renderHeight = m_Config.height;
+     GetWindowPixelSize(m_SdlWindow, m_MainWindow, m_Config.width, m_Config.height, renderWidth, renderHeight);
+     CKRECT rect = {0, 0, renderWidth, renderHeight};
++    PORT_STEP("create render context");
+     m_RenderContext = m_RenderManager->CreateRenderContext(handle, m_Config.driver, &rect, FALSE, m_Config.bpp);
+     if (!m_RenderContext)
+     {
+@@ -327,6 +339,11 @@ bool CGamePlayer::Init(const CGameConfig &runtimeConfig, const CGameConfig &pers
          SDL_RaiseWindow(m_SdlWindow);
      }
  
@@ -229,17 +323,18 @@ index ad83888..ad6c513 100644
      m_State = eReady;
      return true;
  }
-@@ -484,6 +490,9 @@ bool CGamePlayer::Update()
+@@ -484,6 +501,10 @@ bool CGamePlayer::Update()
      m_AltEnterShortcutDown = shortcutState.altEnterDown;
      m_AltF4ShortcutDown = shortcutState.altF4Down;
  
++    PORT_STEP("frame");
 +    if (!porthooks::BeforeFrame())
 +        return false;
 +
      float beforeRender = 0.0f;
      float beforeProcess = 0.0f;
      m_TimeManager->GetTimeToWaitForLimits(beforeRender, beforeProcess);
-@@ -496,6 +505,7 @@ bool CGamePlayer::Update()
+@@ -496,6 +517,7 @@ bool CGamePlayer::Update()
      {
          m_TimeManager->ResetChronos(TRUE, FALSE);
          Render();
@@ -247,7 +342,7 @@ index ad83888..ad6c513 100644
      }
  
      return true;
-@@ -536,6 +546,7 @@ void CGamePlayer::Play()
+@@ -536,6 +558,7 @@ void CGamePlayer::Play()
  {
      m_State = ePlaying;
      m_CKContext->Play();
@@ -269,7 +364,7 @@ index 13d965d..7d5dfb9 100644
  #if defined(_POSIX_THREAD_SAFE_FUNCTIONS)
      localtime_r(&ts.tv_sec, &sys);
 diff --git a/src/Player.cpp b/src/Player.cpp
-index eca832c..4a49256 100644
+index eca832c..45a61e6 100644
 --- a/src/Player.cpp
 +++ b/src/Player.cpp
 @@ -1,4 +1,5 @@
@@ -278,9 +373,22 @@ index eca832c..4a49256 100644
  #include <SDL3/SDL_main.h>
  
  #include "CmdlineParser.h"
-@@ -16,6 +17,11 @@ int main(int argc, char **argv)
+@@ -10,12 +11,24 @@
+ #include "VxMath.h"
+ 
+ static bool EnsurePersistentConfigReady(CGameConfig &config);
++#ifdef __ANDROID__
++void AndroidPortStep(const char *step);
++#define PORT_STEP(s) AndroidPortStep(s)
++#else
++#define PORT_STEP(s) ((void)0)
++#endif
+ static void ShowErrorMessage(const char *text);
+ 
+ int main(int argc, char **argv)
  {
      SDL_SetMainReady();
++    PORT_STEP("main");
      XString runtimeBase = utils::GetExecutableDirectory();
 +#ifdef __ANDROID__
 +    // Android: the launcher imports the game into the app's files folder and names its Bin/ here.
@@ -290,7 +398,31 @@ index eca832c..4a49256 100644
  
      CmdlineParser parser(argc, argv);
  
-@@ -86,3 +92,11 @@ static void ShowErrorMessage(const char *text)
+@@ -42,6 +55,7 @@ int main(int argc, char **argv)
+     if (runtimeConfig.verbose)
+         CLogger::Get().SetLevel(CLogger::LEVEL_DEBUG);
+ 
++    PORT_STEP("player init");
+     VxInitializeMathEnvironment();
+     CGamePlayer player;
+     if (!player.Init(runtimeConfig, persistentConfig))
+@@ -51,6 +65,7 @@ int main(int argc, char **argv)
+         return -1;
+     }
+ 
++    PORT_STEP("load base.cmo");
+     VxInitializeMathEnvironment();
+     CLogger::Get().Debug("Loading game composition: %s", runtimeConfig.GetPath(eCmoPath));
+     if (!player.Load(runtimeConfig.GetPath(eCmoPath)))
+@@ -61,6 +76,7 @@ int main(int argc, char **argv)
+         return -1;
+     }
+ 
++    PORT_STEP("play");
+     player.Play();
+     player.Run();
+     player.Shutdown();
+@@ -86,3 +102,11 @@ static void ShowErrorMessage(const char *text)
  {
      SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Error", text ? text : "Error", NULL);
  }

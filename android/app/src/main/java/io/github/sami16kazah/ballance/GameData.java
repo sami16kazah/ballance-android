@@ -286,6 +286,7 @@ final class GameData {
         File ini = new File(binDir(c), "Player.ini");
         String text = ini.isFile() ? readText(ini) : "";
         text = setIni(text, "Startup", "LogMode", "1");
+        text = setIni(text, "Startup", "Verbose", "1");   // step-by-step log while the port is new
         text = setIni(text, "Graphics", "Rasterizer", "sdlgpu");
         text = setIni(text, "Graphics", "BitsPerPixel", "32");
         text = setIni(text, "Graphics", "Width", Integer.toString(width));
