@@ -4,6 +4,8 @@ import android.app.ActivityManager;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.os.Bundle;
+import android.os.Looper;
+import android.os.SystemClock;
 import android.system.Os;
 import android.util.DisplayMetrics;
 import android.view.KeyEvent;
@@ -74,13 +76,11 @@ public class GameActivity extends SDLActivity {
             GameData.writePlayerIni(this, size[0], size[1], prefs.getBoolean("skipIntro", false));
         } catch (Exception ignored) {
         }
+        startDiagnostics();
         super.onCreate(state);
         if (mBrokenLibraries || mLayout == null) return;
         nativeSetGameDir(bin.getAbsolutePath(), GameData.logFile(this).getAbsolutePath());
         logStart();
-        for (long ms : new long[]{3000, 8000, 15000})
-            ui.postDelayed(() -> log("[android] after " + ms / 1000 + " s: " + org.libsdl.app.SDLDiag.state()), ms);
-        ui.postDelayed(this::dumpLogcat, 16000);
         if (prefs.getBoolean("touchControls", true)) {
             pad = new TouchPad(this);
             mLayout.addView(pad, new ViewGroup.LayoutParams(
@@ -129,9 +129,43 @@ public class GameActivity extends SDLActivity {
 
     private final android.os.Handler ui = new android.os.Handler(android.os.Looper.getMainLooper());
 
+    /** Appends lines to the game's log from Java (works even when the UI thread or native code is stuck). */
+    private void logDirect(String text) {
+        try (java.io.FileOutputStream out = new java.io.FileOutputStream(GameData.logFile(this), true)) {
+            out.write((text + "\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * A thread of its own that reports, a few times during the start, what SDL waits for and where the UI and
+     * game threads are (Java stacks), then Android's log of this process.
+     */
+    private void startDiagnostics() {
+        final Thread main = Looper.getMainLooper().getThread();
+        new Thread(() -> {
+            long start = SystemClock.uptimeMillis();
+            for (long at : new long[]{3000, 8000, 15000}) {
+                long wait = start + at - SystemClock.uptimeMillis();
+                if (wait > 0) SystemClock.sleep(wait);
+                StringBuilder sb = new StringBuilder("[diag] after " + at / 1000 + " s: ");
+                try {
+                    sb.append(org.libsdl.app.SDLDiag.state());
+                } catch (Throwable e) {
+                    sb.append("SDL state unavailable: ").append(e);
+                }
+                sb.append("\n  UI thread ").append(main.getState());
+                StackTraceElement[] stack = main.getStackTrace();
+                for (int i = 0; i < stack.length && i < 25; i++) sb.append("\n    at ").append(stack[i]);
+                logDirect(sb.toString());
+            }
+            dumpLogcat();
+        }, "ballance-diag").start();
+    }
+
     /** Android's log of this process (SDL's Java messages, system errors) into the game's log. */
     private void dumpLogcat() {
-        new Thread(() -> {
+        {
             try {
                 Process p = Runtime.getRuntime().exec(new String[]{"logcat", "-d", "-v", "threadtime",
                         "--pid=" + android.os.Process.myPid()});
@@ -143,12 +177,13 @@ public class GameActivity extends SDLActivity {
                         if (lines.size() > 250) lines.removeFirst();
                     }
                 }
-                log("[android] logcat of this process (last " + lines.size() + " lines):");
-                for (String line : lines) log("[logcat] " + line);
+                StringBuilder sb = new StringBuilder("[diag] logcat of this process (last " + lines.size() + " lines):");
+                for (String line : lines) sb.append("\n[logcat] ").append(line);
+                logDirect(sb.toString());
             } catch (Throwable e) {
-                log("[android] logcat failed: " + e);
+                logDirect("[diag] logcat failed: " + e);
             }
-        }, "logcat-dump").start();
+        }
     }
 
     @Override

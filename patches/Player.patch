@@ -1,9 +1,9 @@
 diff --git a/src/AndroidPort.cpp b/src/AndroidPort.cpp
 new file mode 100644
-index 0000000..94cb63d
+index 0000000..960429d
 --- /dev/null
 +++ b/src/AndroidPort.cpp
-@@ -0,0 +1,196 @@
+@@ -0,0 +1,207 @@
 +// Android port: the JNI entry points the Java app (io.github.sami16kazah.ballance.GameActivity) calls,
 +// plus the log file and crash reports. Only built for Android (see CMakeLists.txt).
 +#include <jni.h>
@@ -110,20 +110,31 @@ index 0000000..94cb63d
 +
 +    void StackDump(int, siginfo_t *, void *)
 +    {
-+        dprintf(2, "[watchdog] game thread stack (last step: %s):\n", g_LastStep.load());
++        const pid_t self = (pid_t)syscall(SYS_gettid);
++        dprintf(2, "[watchdog] native stack of %s (last game step: %s):\n",
++                self == getpid() ? "the UI thread" : "the game thread", g_LastStep.load());
 +        Frames f = {0};
 +        _Unwind_Backtrace(Frame, &f);
 +    }
 +
 +    void Watchdog()
 +    {
-+        int dumps = 0;
++        int dumps = 0, waited = 0;
 +        while (dumps < 6)
 +        {
 +            usleep(1000 * 1000);
++            ++waited;
 +            const pid_t tid = g_GameThread.load();
 +            if (!tid)
++            {
++                // the game has not started: show where the UI thread is (once, after 10 s)
++                if (waited == 10)
++                {
++                    dprintf(2, "[watchdog] no game thread after 10 s\n");
++                    syscall(SYS_tgkill, getpid(), getpid(), SIGUSR2);
++                }
 +                continue;
++            }
 +            const int64_t silent = NowMs() - g_LastBeatMs.load();
 +            if (silent < 8000)
 +                continue;
