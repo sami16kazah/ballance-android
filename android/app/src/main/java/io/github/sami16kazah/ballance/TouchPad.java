@@ -392,18 +392,22 @@ final class TouchPad extends View {
         c.drawPath(path, fill);
     }
 
-    /** The camera-turn symbol: an arc with an arrowhead turning left or right. */
+    private final Paint arrowLine = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+    /** The camera-turn symbol: the upper half of a circle with an arrowhead at its left end (turn left,
+     *  like U+21B6) or its right end (turn right, U+21B7). */
     private void curvedArrow(Canvas c, Button b, boolean left) {
-        float r = b.r * 0.5f;
-        arc.set(b.x - r, b.y - r, b.x + r, b.y + r);
-        Paint p = new Paint(stroke);
-        p.setStrokeWidth(b.r * 0.12f);
-        p.setColor(Color.argb(220, 255, 255, 255));
-        c.drawArc(arc, left ? 200 : -20, left ? 220 : -220, false, p);
-        double end = Math.toRadians(left ? 200 + 220 : -20 - 220);
-        float ex = b.x + (float) Math.cos(end) * r, ey = b.y + (float) Math.sin(end) * r;
-        // tangent direction of the arc at its end (screen coordinates, y down)
-        double tangent = left ? end + Math.PI / 2 : end - Math.PI / 2;
-        triangle(c, ex, ey, b.r * 0.22f, -tangent, Color.argb(220, 255, 255, 255));
+        float r = b.r * 0.48f;
+        float cy = b.y + r * 0.25f;
+        arc.set(b.x - r, cy - r, b.x + r, cy + r);
+        arrowLine.setStyle(Paint.Style.STROKE);
+        arrowLine.setStrokeWidth(b.r * 0.12f);
+        arrowLine.setColor(Color.argb(220, 255, 255, 255));
+        c.drawArc(arc, 200, 140, false, arrowLine);      // screen angles: clockwise from 3 o'clock
+        double end = Math.toRadians(left ? 200 : 340);
+        float ex = b.x + (float) Math.cos(end) * r, ey = cy + (float) Math.sin(end) * r;
+        // along the arc, away from it: counter-clockwise at the left end, clockwise at the right end
+        double screen = left ? end - Math.PI / 2 : end + Math.PI / 2;
+        triangle(c, ex, ey, b.r * 0.24f, -screen, Color.argb(220, 255, 255, 255));
     }
 }
