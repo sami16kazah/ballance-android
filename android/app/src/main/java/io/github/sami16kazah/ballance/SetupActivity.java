@@ -126,6 +126,55 @@ public class SetupActivity extends Activity {
         text(root, "Bug reports: the log of the last run is\nAndroid/data/" + getPackageName() + "/files/ballance.log\n"
                 + "(the run before it: ballance.prev.log).\nBuild " + GameData.buildName(this), 12);
         status = text(root, "", 14);
+        lastRun(root);
+    }
+
+    /** How the last game run ended and the end of its log, with a button that copies the whole log. */
+    private void lastRun(LinearLayout root) {
+        File log = GameData.logFile(this);
+        if (!log.isFile()) return;
+        String ended = gameExit();
+        String text = GameData.readText(log);
+        String[] lines = text.split("\n");
+        StringBuilder tail = new StringBuilder();
+        for (int i = Math.max(0, lines.length - 30); i < lines.length; i++) tail.append(lines[i]).append('\n');
+        button(root, "Copy the log (to paste it in a bug report)", v -> {
+            android.content.ClipboardManager cb = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            String all = (ended != null ? ended + "\n" : "") + text;
+            if (all.length() > 200_000) all = all.substring(all.length() - 200_000);
+            cb.setPrimaryClip(android.content.ClipData.newPlainText("ballance.log", all));
+            android.widget.Toast.makeText(this, "Log copied", android.widget.Toast.LENGTH_SHORT).show();
+        });
+        TextView t = text(root, (ended != null ? ended + "\n\n" : "") + "End of the last log:\n" + tail, 10);
+        t.setTypeface(android.graphics.Typeface.MONOSPACE);
+        t.setTextIsSelectable(true);
+    }
+
+    /** The end of the last game process (":game"), as Android recorded it, or null. */
+    private String gameExit() {
+        if (android.os.Build.VERSION.SDK_INT < 30) return null;
+        try {
+            android.app.ActivityManager am = (android.app.ActivityManager) getSystemService(ACTIVITY_SERVICE);
+            for (android.app.ApplicationExitInfo e : am.getHistoricalProcessExitReasons(null, 0, 8)) {
+                if (e.getProcessName() == null || !e.getProcessName().endsWith(":game")) continue;
+                String[] reasons = {"?", "the game quit (exit code " + e.getStatus() + ")", "killed by signal " + e.getStatus(),
+                        "LOW MEMORY", "Java crash", "native crash", "not responding", "?", "?", "excessive resource use",
+                        "closed by the user"};
+                int r = e.getReason();
+                return "Last game run ended " + new java.util.Date(e.getTimestamp()) + ": "
+                        + (r >= 0 && r < reasons.length ? reasons[r] : "reason " + r)
+                        + (e.getDescription() != null ? " (" + e.getDescription() + ")" : "");
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    @Override
+    protected void onRestart() {
+        super.onRestart();
+        // back from the game: show how it ended
+        if (!busy && GameData.missing(GameData.gameDir(this)) == null) launcher();
     }
 
     private void play() {
